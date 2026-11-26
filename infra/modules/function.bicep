@@ -56,6 +56,9 @@ resource userAssignedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageAccountName
   location: location
+  tags: {
+    SecurityControl: 'Ignore'
+  }
   sku: {
     name: storageAccountType
   }
@@ -114,7 +117,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
     'azd-service-name': 'function'
   }
   identity: {
-    type: 'SystemAssigned,UserAssigned'
+    type: 'SystemAssigned, UserAssigned'
     userAssignedIdentities: {
       '${userAssignedIdentity.id}': {}
     }
@@ -160,7 +163,6 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
       AzureWebJobsStorage__credential: 'managedidentity'
       AzureWebJobsStorage__clientId: userAssignedIdentity.properties.clientId
       FUNCTIONS_EXTENSION_VERSION: '~4'
-      FUNCTIONS_WORKER_RUNTIME: functionWorkerRuntime
       APPLICATIONINSIGHTS_CONNECTION_STRING: applicationInsights.properties.ConnectionString
     }
   }
@@ -214,3 +216,7 @@ resource roleAssignmentDeployerBlobContributor 'Microsoft.Authorization/roleAssi
 
 output functionAppName string = functionApp.name
 output functionResourceId string = functionApp.id
+output applicationInsightsName string = applicationInsights.name
+output applicationInsightsInstrumentationKey string = applicationInsights.properties.InstrumentationKey
+output functionUserAssignedIdentityClientId string = userAssignedIdentity.properties.clientId
+output functionUserAssignedIdentityPrincipalId string = userAssignedIdentity.properties.principalId

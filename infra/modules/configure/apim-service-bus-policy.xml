@@ -1,0 +1,67 @@
+<policies>
+  <inbound>
+    <base />
+    <set-variable name="queue_or_topic" value="@(context.Request.MatchedParameters[&quot;queue_or_topic&quot;])" />
+    <authentication-managed-identity resource="https://servicebus.azure.net" output-token-variable-name="msi-access-token" ignore-error="false" />
+    <set-header name="Authorization" exists-action="override">
+      <value>@((string)context.Variables["msi-access-token"])</value>
+    </set-header>
+    <set-method>POST</set-method>
+    <set-header name="customProperty1" exists-action="override">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+    <set-header name="callerTrackingId" exists-action="override">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+    <choose>
+      <when condition="@(Regex.IsMatch(context.Request.Headers.GetValueOrDefault(&quot;traceparent&quot;, &quot;&quot;), &quot;^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$&quot;))">
+        <set-header name="traceparent" exists-action="override">
+          <value>@(context.Request.Headers.GetValueOrDefault("traceparent", ""))</value>
+        </set-header>
+        <set-header name="Diagnostic-Id" exists-action="override">
+          <value>@(context.Request.Headers.GetValueOrDefault("traceparent", ""))</value>
+        </set-header>
+      </when>
+      <otherwise>
+        <set-header name="traceparent" exists-action="override">
+          <value>@("00-" + context.RequestId.ToString("N") + "-0000000000000000-01")</value>
+        </set-header>
+        <set-header name="Diagnostic-Id" exists-action="override">
+          <value>@("00-" + context.RequestId.ToString("N") + "-0000000000000000-01")</value>
+        </set-header>
+      </otherwise>
+    </choose>
+    <set-body>@{
+      JObject json = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
+      return JsonConvert.SerializeObject(json);
+    }</set-body>
+    <set-backend-service base-url="{SB_ENDPOINT}" />
+    <rewrite-uri template="@(&quot;/&quot; + (string)context.Variables[&quot;queue_or_topic&quot;] + &quot;/messages&quot;)" copy-unmatched-params="false" />
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+    <set-variable name="errorMessage" value="@{
+      return new JObject(
+        new JProperty(&quot;EventTime&quot;, DateTime.UtcNow.ToString()),
+        new JProperty(&quot;ErrorMessage&quot;, context.LastError.Message),
+        new JProperty(&quot;ErrorReason&quot;, context.LastError.Reason),
+        new JProperty(&quot;ErrorSource&quot;, context.LastError.Source),
+        new JProperty(&quot;ErrorScope&quot;, context.LastError.Scope),
+        new JProperty(&quot;ErrorSection&quot;, context.LastError.Section)
+      ).ToString();
+    }" />
+    <return-response>
+      <set-status code="500" reason="Error" />
+      <set-header name="Content-Type" exists-action="override">
+        <value>application/json</value>
+      </set-header>
+      <set-body>@((string)context.Variables["errorMessage"])</set-body>
+    </return-response>
+  </on-error>
+</policies>

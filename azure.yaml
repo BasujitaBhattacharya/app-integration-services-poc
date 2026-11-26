@@ -8,6 +8,6 @@ services:
     language: dotnet
     host: function
   logicapp:
-    project: ./src/LogicApp
-    language: js
+    project: ./src/LogicApp/LogicApp.csproj
+    language: dotnet
     host: function

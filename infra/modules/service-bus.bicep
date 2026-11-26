@@ -14,6 +14,9 @@ param location string = resourceGroup().location
 ])
 param sku string = 'Standard'
 
+@description('Principal ID of the deploying user, granted receive access for demo operations.')
+param deployerPrincipalId string = ''
+
 resource serviceBusNamespace 'Microsoft.ServiceBus/namespaces@2024-01-01' = {
   name: namespaceName
   location: location
@@ -44,6 +47,17 @@ resource sbQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
     maxDeliveryCount: 10
     requiresDuplicateDetection: false
     requiresSession: false
+  }
+}
+
+@description('Receive access for the deploying user to inspect queue and dead-letter messages.')
+resource deployerReceiverRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(deployerPrincipalId)) {
+  name: guid(serviceBusNamespace.id, deployerPrincipalId, '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0')
+  scope: serviceBusNamespace
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0')
+    principalId: deployerPrincipalId
+    principalType: 'User'
   }
 }
 

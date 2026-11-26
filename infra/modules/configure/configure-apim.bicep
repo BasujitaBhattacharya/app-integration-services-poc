@@ -4,8 +4,54 @@ param apimServiceName string
 @description('The Service Bus Namespace Endpoint')
 param sbEndpoint string
 
+@description('Name of the shared Application Insights resource')
+param applicationInsightsName string
+
 resource apimInstance 'Microsoft.ApiManagement/service@2023-09-01-preview' existing = {
   name: apimServiceName
+}
+
+resource applicationInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: applicationInsightsName
+}
+
+resource telemetryPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(applicationInsights.id, apimInstance.id, '3913510d-42f4-4e42-8a64-420c390055eb')
+  scope: applicationInsights
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')
+    principalId: apimInstance.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource applicationInsightsLogger 'Microsoft.ApiManagement/service/loggers@2023-09-01-preview' = {
+  name: 'applicationinsights'
+  parent: apimInstance
+  properties: {
+    loggerType: 'applicationInsights'
+    resourceId: applicationInsights.id
+    credentials: {
+      connectionString: applicationInsights.properties.ConnectionString
+    }
+  }
+  dependsOn: [
+    telemetryPublisher
+  ]
+}
+
+resource applicationInsightsDiagnostic 'Microsoft.ApiManagement/service/diagnostics@2023-09-01-preview' = {
+  name: 'applicationinsights'
+  parent: apimInstance
+  properties: {
+    loggerId: applicationInsightsLogger.id
+    alwaysLog: 'allErrors'
+    httpCorrelationProtocol: 'W3C'
+    sampling: {
+      samplingType: 'fixed'
+      percentage: 100
+    }
+  }
 }
 
 resource api 'Microsoft.ApiManagement/service/apis@2023-09-01-preview' = {
@@ -43,6 +89,6 @@ resource operationPolicy 'Microsoft.ApiManagement/service/apis/operations/polici
   parent: apiOperation
   properties: {
     format: 'rawxml'
-    value: '<policies>     <inbound>         <base />         <set-variable name="queue_or_topic" value="@(context.Request.MatchedParameters["queue_or_topic"])" />         <authentication-managed-identity resource="https://servicebus.azure.net" output-token-variable-name="msi-access-token" ignore-error="false" />         <set-header name="Authorization" exists-action="override">             <value>@((string)context.Variables["msi-access-token"])</value>         </set-header>         <set-method>POST</set-method>         <set-body>@{                 JObject json = context.Request.Body.As<JObject>(preserveContent: true);                 return JsonConvert.SerializeObject(json);         }</set-body>         <set-backend-service base-url="${sbEndpoint}" />         <rewrite-uri template="@("/" + (string)context.Variables["queue_or_topic"] +"/messages" )" copy-unmatched-params="false" />     </inbound>     <backend>         <base />     </backend>     <outbound>         <base />     </outbound>     <on-error>         <base />         <set-variable name="errorMessage" value="@{             return new JObject(                 new JProperty("EventTime", DateTime.UtcNow.ToString()),                 new JProperty("ErrorMessage", context.LastError.Message),                 new JProperty("ErrorReason", context.LastError.Reason),                 new JProperty("ErrorSource", context.LastError.Source),                 new JProperty("ErrorScope", context.LastError.Scope),                 new JProperty("ErrorSection", context.LastError.Section)              ).ToString();         }" />         <return-response>             <set-status code="500" reason="Error" />             <set-header name="Content-Type" exists-action="override">                 <value>application/json</value>             </set-header>             <set-body>@((string)context.Variables["errorMessage"])</set-body>         </return-response>     </on-error> </policies>'
+    value: replace(loadTextContent('./apim-service-bus-policy.xml'), '{SB_ENDPOINT}', sbEndpoint)
   }
 }

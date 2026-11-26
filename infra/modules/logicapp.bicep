@@ -14,12 +14,11 @@ param storageAccountType string = 'Standard_LRS'
 @description('Location for all resources.')
 param location string = resourceGroup().location
 
-@description('Location for Application Insights')
-param appInsightsLocation string = resourceGroup().location
+@description('Name of the shared Application Insights resource')
+param applicationInsightsName string
 
 var logicAppName = appName
 var hostingPlanName = appName
-var applicationInsightsName = appName
 var storageAccountName = '${uniqueString(resourceGroup().id)}logicapp'
 var deploymentContainerName = toLower('app-package-${take(logicAppName, 32)}-${take(uniqueString(resourceGroup().id), 7)}')
 
@@ -29,12 +28,14 @@ resource userAssignedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@
   location: location
 }
 
-// Storage account without shared key access – uses managed identity only.
-// No Azure Files dependency: Logic App content is deployed via blob storage
-// using WEBSITE_RUN_FROM_PACKAGE with managed identity.
+// The dedicated Logic App plan uses the identity-backed Blob package and runtime
+// storage. Azure Files and storage account keys are intentionally not required.
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageAccountName
   location: location
+  tags: {
+    SecurityControl: 'Ignore'
+  }
   sku: {
     name: storageAccountType
   }
@@ -63,14 +64,8 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   }
 }
 
-resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
+resource applicationInsights 'Microsoft.Insights/components@2020-02-02' existing = {
   name: applicationInsightsName
-  location: appInsightsLocation
-  kind: 'web'
-  properties: {
-    Application_Type: 'web'
-    Request_Source: 'rest'
-  }
 }
 
 resource workflowPlan 'Microsoft.Web/serverfarms@2024-04-01' = {
@@ -91,10 +86,8 @@ resource workflowPlan 'Microsoft.Web/serverfarms@2024-04-01' = {
   }
 }
 
-// Logic App created WITHOUT WEBSITE_CONTENTAZUREFILECONNECTIONSTRING or WEBSITE_CONTENTSHARE.
-// This avoids the Azure Files dependency entirely (which requires shared key auth).
-// Content is deployed via blob storage using WEBSITE_RUN_FROM_PACKAGE with managed identity.
-// See: https://learn.microsoft.com/azure/azure-functions/storage-considerations#create-an-app-without-azure-files
+// Run the Logic App package from Blob Storage with its user-assigned managed
+// identity instead of relying on Azure Files or storage account keys.
 resource logicApp 'Microsoft.Web/sites@2024-04-01' = {
   name: logicAppName
   location: location
@@ -138,17 +131,36 @@ resource logicApp 'Microsoft.Web/sites@2024-04-01' = {
           value: userAssignedIdentity.properties.clientId
         }
         {
-          // Run from blob package instead of Azure Files
+          name: 'AzureWebJobsStorage__credentialType'
+          value: 'managedIdentity'
+        }
+        {
+          name: 'AzureWebJobsStorage__managedIdentityResourceId'
+          value: userAssignedIdentity.id
+        }
+        {
+          name: 'AzureWebJobsStorage__blobServiceUri'
+          value: storageAccount.properties.primaryEndpoints.blob
+        }
+        {
+          name: 'AzureWebJobsStorage__queueServiceUri'
+          value: storageAccount.properties.primaryEndpoints.queue
+        }
+        {
+          name: 'AzureWebJobsStorage__tableServiceUri'
+          value: storageAccount.properties.primaryEndpoints.table
+        }
+        {
           name: 'WEBSITE_RUN_FROM_PACKAGE'
           value: '1'
         }
         {
-          name: 'AzureFunctionsJobHost__extensionBundle__id'
-          value: 'Microsoft.Azure.Functions.ExtensionBundle.Workflows'
+          name: 'WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID'
+          value: userAssignedIdentity.id
         }
         {
-          name: 'AzureFunctionsJobHost__extensionBundle__version'
-          value: '[1.*, 2.0.0)'
+          name: 'AzureWebJobsSecretStorageType'
+          value: 'Files'
         }
         {
           name: 'FUNCTIONS_EXTENSION_VERSION'
@@ -156,11 +168,11 @@ resource logicApp 'Microsoft.Web/sites@2024-04-01' = {
         }
         {
           name: 'FUNCTIONS_WORKER_RUNTIME'
-          value: 'node'
+          value: 'dotnet'
         }
         {
           name: 'WEBSITE_NODE_DEFAULT_VERSION'
-          value: '~18'
+          value: '~22'
         }
         {
           name: 'WORKFLOWS_TENANT_ID'

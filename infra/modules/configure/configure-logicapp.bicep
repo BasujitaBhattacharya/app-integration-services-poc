@@ -7,6 +7,9 @@ param cosmosAccountName string
 @description('The Service Bus Namespace Host Name')
 param sbHostName string
 
+@description('The shared Application Insights instrumentation key')
+param applicationInsightsInstrumentationKey string
+
 resource logicAppInstance 'Microsoft.Web/sites@2024-04-01' existing = {
   name: logicAppName
 }
@@ -18,6 +21,7 @@ resource cosmosDBInstance 'Microsoft.DocumentDB/databaseAccounts@2023-11-15' exi
 var customAppSettings = {
   serviceBus_fullyQualifiedNamespace: sbHostName
   CosmosDB__accountEndpoint: cosmosDBInstance.properties.documentEndpoint
+  APPINSIGHTS_INSTRUMENTATIONKEY: applicationInsightsInstrumentationKey
 }
 
 var currentAppSettings = list('${logicAppInstance.id}/config/appsettings', '2024-04-01').properties

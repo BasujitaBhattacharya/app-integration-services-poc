@@ -7,7 +7,7 @@ param name string
 
 @minLength(1)
 @description('Primary location for all resources')
-param location string = deployment().location
+param location string = 'canadacentral'
 
 @description('The email address of the owner of the service')
 @minLength(1)
@@ -31,7 +31,7 @@ module apim './modules/apim.bicep' = {
   scope: rg
   dependsOn: [servicebus, cosmosdb, function]
   params: {
-    apimServiceName: 'apim-${toLower(name)}'
+    apimServiceName: 'apim-${toLower(name)}-v2'
     publisherEmail: publisherEmail
     publisherName: publisherName
     location: rg.location
@@ -44,6 +44,7 @@ module servicebus './modules/service-bus.bicep' = {
   params: {
     namespaceName: 'sb-${toLower(name)}'
     location: rg.location
+    deployerPrincipalId: principalId
   }
 }
 
@@ -73,7 +74,7 @@ module logicApp './modules/logicapp.bicep' = {
   params: {
     appName: 'logic-${toLower(name)}'
     location: rg.location
-    appInsightsLocation: rg.location
+    applicationInsightsName: function.outputs.applicationInsightsName
   }
 }
 
@@ -92,6 +93,16 @@ module roleAssignmentFunctionReceiverSB './modules/configure/roleAssign-function
   params: {
     functionAppName: function.outputs.functionAppName
     sbNamespaceName: servicebus.outputs.sbNamespaceName
+  }
+}
+
+module roleAssignmentFunctionCosmosDB './modules/configure/roleAssign-function-cosmosdb.bicep' = {
+  name: '${rg.name}-roleAssignmentFunctionCosmosDB'
+  scope: rg
+  params: {
+    userAssignedIdentityPrincipalId: function.outputs.functionUserAssignedIdentityPrincipalId
+    cosmosAccountName: cosmosdb.outputs.cosmosDBAccountName
+    deployerPrincipalId: principalId
   }
 }
 
@@ -120,6 +131,7 @@ module configureLogicAppSettings './modules/configure/configure-logicapp.bicep' 
     logicAppName: logicApp.outputs.logicAppName
     cosmosAccountName: cosmosdb.outputs.cosmosDBAccountName
     sbHostName: servicebus.outputs.sbHostName
+    applicationInsightsInstrumentationKey: function.outputs.applicationInsightsInstrumentationKey
   }
 }
 
@@ -130,6 +142,7 @@ module configureFunctionAppSettings './modules/configure/configure-function.bice
     functionAppName: function.outputs.functionAppName
     cosmosAccountName: cosmosdb.outputs.cosmosDBAccountName
     sbHostName: servicebus.outputs.sbHostName
+    userAssignedIdentityClientId: function.outputs.functionUserAssignedIdentityClientId
   }
 }
 
@@ -139,6 +152,7 @@ module configureAPIM './modules/configure/configure-apim.bicep' = {
   params: {
     apimServiceName: apim.outputs.apimServiceName
     sbEndpoint: servicebus.outputs.sbEndpoint
+    applicationInsightsName: function.outputs.applicationInsightsName
   }
 }
 

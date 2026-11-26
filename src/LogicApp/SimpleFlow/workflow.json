@@ -15,7 +15,9 @@
         },
         "runAfter": {},
         "trackedProperties": {
-          "callerTrackingId": "@{triggerOutputs()?['body'][0].userProperties.callerTrackingId}"
+          "callerTrackingId": "@{triggerOutputs()?['body'][0].userProperties.callerTrackingId}",
+          "customProperty1": "@{triggerOutputs()?['body'][0].userProperties.customProperty1}",
+          "DiagnosticId": "@{triggerOutputs()?['body'][0].userProperties['Diagnostic-Id']}"
         }
       },
       "For_each": {
@@ -38,7 +40,9 @@
               }
             },
             "trackedProperties": {
-              "callerTrackingId": "@{triggerOutputs()?['body'][0].userProperties.callerTrackingId}"
+              "callerTrackingId": "@{triggerOutputs()?['body'][0].userProperties.callerTrackingId}",
+              "customProperty1": "@{triggerOutputs()?['body'][0].userProperties.customProperty1}",
+              "DiagnosticId": "@{triggerOutputs()?['body'][0].userProperties['Diagnostic-Id']}"
             }
           }
         },
@@ -64,6 +68,11 @@
             "operationId": "receiveQueueMessages",
             "serviceProviderId": "/serviceProviders/serviceBus"
           }
+        },
+        "trackedProperties": {
+          "callerTrackingId": "@{triggerOutputs()?['body'][0].userProperties.callerTrackingId}",
+          "customProperty1": "@{triggerOutputs()?['body'][0].userProperties.customProperty1}",
+          "DiagnosticId": "@{triggerOutputs()?['body'][0].userProperties['Diagnostic-Id']}"
         },
         "conditions": []
       }

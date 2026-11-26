@@ -7,6 +7,9 @@ param cosmosAccountName string
 @description('The Service Bus Namespace Host Name')
 param sbHostName string
 
+@description('The Function App user-assigned identity client ID')
+param userAssignedIdentityClientId string
+
 resource functionAppInstance 'Microsoft.Web/sites@2022-09-01' existing = {
   name: functionAppName
 }
@@ -16,7 +19,9 @@ resource cosmosDBInstance 'Microsoft.DocumentDB/databaseAccounts@2023-11-15' exi
 }
 
 var customAppSettings = {
-  CosmosDbConnectionString: cosmosDBInstance.listConnectionStrings().connectionStrings[0].connectionString
+  CosmosDbConnectionString__accountEndpoint: cosmosDBInstance.properties.documentEndpoint
+  CosmosDbConnectionString__credential: 'managedidentity'
+  CosmosDbConnectionString__clientId: userAssignedIdentityClientId
   SBConnectionString__fullyQualifiedNamespace: sbHostName
 }
 

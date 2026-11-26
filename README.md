@@ -1,4 +1,9 @@
-# Integration using Azure Service Bus and API Management
+---
+title: Integration using Azure Service Bus and API Management
+description: Deploy and monitor an integration using Azure API Management, Service Bus, Azure Functions, and Logic Apps.
+---
+
+## Integration using Azure Service Bus and API Management
 
 This is a sample integration app template that walks through setting up API Management policy for sending data to Azure Service Bus. The API Management uses Managed Identity to access the Service Bus REST APIs. A Function App and a Logic App (Standard) are both triggered when messages arrive in Service Bus, and they write message data to Cosmos DB. Both services authenticate to Service Bus and Cosmos DB using Managed Identity. This is a typical integration scenario leveraging APIs.
 
@@ -32,6 +37,33 @@ Client -> APIM (via Managed Identity) -> Service Bus Queue ("demo-queue")
 
 > **Note**: Because both services consume from the same queue, each message is delivered to only one of them. If you need both to process every message, replace the queue with a Service Bus **topic and two subscriptions**.
 
+### Service Bus Queue API Exposure
+
+For this architecture, the Service Bus queue is exposed indirectly through an HTTP API.
+
+```text
+Client
+  -> APIM POST /sb-operations/demo-queue
+  -> APIM managed identity
+  -> Service Bus REST API
+  -> demo-queue
+```
+
+The custom API in [configure-apim.bicep](./infra/modules/configure/configure-apim.bicep) provides an HTTP facade for sending messages to a Service Bus queue or topic. APIM does not expose the complete queue or the native Service Bus protocol.
+
+* The public client interface is HTTP POST.
+* External clients authenticate with the APIM subscription key.
+* APIM authenticates to Azure Service Bus with its system-assigned managed identity.
+* The queue or topic name is supplied dynamically through the `queue_or_topic` URL parameter.
+* The available operation in this API is to send a message.
+* Queue receiving and queue administration are not exposed through this API.
+
+The `demo-queue` queue is provisioned behind APIM in [service-bus.bicep](./infra/modules/service-bus.bicep). It is not directly published to external HTTP clients. The complete routing configuration is described in [ServiceBusQueCOnfig.md](./ServiceBusQueCOnfig.md).
+
+The accurate description is:
+
+> APIM provides an HTTP API facade that accepts messages and forwards them to an Azure Service Bus queue. It does not directly publish the queue to external HTTP clients.
+
 ### Azure Services
 
 | Service | SKU / Plan | Purpose |
@@ -40,7 +72,7 @@ Client -> APIM (via Managed Identity) -> Service Bus Queue ("demo-queue")
 | Service Bus | Standard | Message broker with `demo-queue` |
 | Function App | Flex Consumption (FC1) | .NET 8 isolated worker; SB trigger -> Cosmos DB output |
 | Logic App (Standard) | WorkflowStandard (WS1) | Stateful workflow; SB trigger -> Cosmos DB upsert |
-| Application Insights | - | Monitoring for Function App (separate instance for Logic App) |
+| Application Insights | - | Shared telemetry for API Management, Function App, and Logic App |
 | Storage Account | StorageV2 | Function App runtime (identity-based); Logic App runtime |
 | Cosmos DB | Serverless | Document store with `demo-database` / `demo-container` |
 
@@ -70,6 +102,7 @@ The client can be simulated using curl, or any other tool that can send HTTP req
 |       +-- vnet.bicep                  # Virtual network (not wired up; for future use)
 |       +-- configure/
 |           +-- configure-apim.bicep                # APIM -> SB policy
+|           +-- apim-service-bus-policy.xml         # APIM request and tracing policy
 |           +-- configure-function.bicep            # Function app settings (SB + Cosmos)
 |           +-- configure-logicapp.bicep            # Logic App app settings (SB + Cosmos)
 |           +-- append-function-appsettings.bicep   # Merge function settings
@@ -84,15 +117,28 @@ The client can be simulated using curl, or any other tool that can send HTTP req
     +-- host.json                       # Function App host configuration
     +-- SB-Integration-ComosDB.csproj   # Function App project file
     +-- LogicApp/
-        +-- host.json                   # Logic App host config (workflow extension bundle)
+        +-- LogicApp.csproj             # NuGet package-based Logic App runtime
+        +-- host.json                   # Logic App host config; no extension bundle
         +-- connections.json            # Service provider connections (SB + Cosmos, managed identity)
         +-- SimpleFlow/
             +-- workflow.json           # Stateful workflow definition
 ```
 
+### Consumer documentation
+
+* [Function App consumer](./FunctionAppConsumer.md) explains the .NET Service
+  Bus trigger, JSON validation, Cosmos DB output binding, managed identities,
+  telemetry, and failure behavior.
+* [Logic App consumer](./LogicAppConsumer.md) explains the Standard Stateful
+  workflow trigger, actions, managed-identity connections, Cosmos DB upsert,
+  and run-history troubleshooting.
+* [Business scenario and functional design](./BusinessScenarioFunctionalDesign.md)
+  maps the architecture to a business use case and explains the process for
+  business users.
+
 ## Identity and Security
 
-All service-to-service communication uses **Managed Identity** - no secrets or connection strings are shared between services.
+All service-to-service communication and Logic App runtime storage use **Managed Identity**.
 
 ### Function App
 
@@ -112,12 +158,231 @@ The Logic App runs on a **WorkflowStandard (WS1)** plan with:
   - **Service Bus Data Receiver** on the Service Bus namespace.
   - **Cosmos DB Built-in Data Contributor** on the Cosmos DB account (data plane role).
 - Service provider connections in `connections.json` use `ManagedServiceIdentity` authentication - no connection strings for external services.
-- A **user-assigned managed identity** authenticates to the Logic App's own runtime storage (blob, queue, table). The storage account has **shared key access disabled** (`allowSharedKeyAccess: false`), matching the Function App's identity-based approach.
+- A **user-assigned managed identity** authenticates to runtime storage (blob, queue, table).
+- The storage account has **shared key access disabled** (`allowSharedKeyAccess: false`) and has no Azure Files dependency.
+- The deployed package runs from Blob Storage with `WEBSITE_RUN_FROM_PACKAGE=1` and `WEBSITE_RUN_FROM_PACKAGE_BLOB_MI_RESOURCE_ID` set to the Logic App user-assigned identity.
 
 ### API Management
 
 - A **system-assigned managed identity** holds the **Service Bus Data Sender** role on the Service Bus namespace.
 - APIM authenticates to Service Bus using `authentication-managed-identity` in the API policy.
+
+## Monitoring
+
+The Function App, Logic App, and API Management send new telemetry to the
+Function App's Application Insights resource, `func-{name}`. The API Management
+logger uses its managed identity and has the Monitoring Metrics Publisher role
+on that resource. The Logic App's enhanced workflow telemetry remains enabled.
+Sampling is disabled for both application hosts and set to 100% for API
+Management to make the demo easier to trace; this can increase ingestion costs.
+
+Open the shared Application Insights resource and select **Application Map** or
+**Logs** to inspect telemetry after sending messages. The services are competing
+queue consumers, so a given message is processed by the Function App or the
+Logic App, not both.
+
+Sharing a destination does not by itself link asynchronous operations. This
+solution adds W3C and tracking context at the Service Bus boundary:
+
+- APIM generates a valid W3C `traceparent` when the client does not send one.
+- APIM sends that value as the message's `Diagnostic-Id` application property.
+- APIM stamps `callerTrackingId` and `customProperty1` with the APIM request ID.
+- The Function trigger reads these properties and emits correlated request and
+  Service Bus receive dependency telemetry.
+- The Logic App trigger and Cosmos DB action include the same tracking
+  properties as tracked properties in enhanced Application Insights telemetry.
+
+Service Bus can remain absent from the visual Application Map because Azure
+Service Bus itself does not automatically emit an Application Insights node.
+Its position is represented by the APIM send dependency and the correlated
+Function or Logic App receive telemetry. Use Logs for the complete transaction
+view.
+
+To find a complete operation in Application Insights Logs, replace
+`<TRACE_ID>` with the trace ID returned or supplied in `traceparent`:
+
+```kusto
+union requests, dependencies, traces, exceptions
+| where timestamp > ago(1h)
+| where operation_Id == "<TRACE_ID>"
+| project timestamp, itemType, cloud_RoleName, operation_Id,
+          operation_ParentId, name, message, success, resultCode,
+          customDimensions
+| order by timestamp asc
+```
+
+Use `callerTrackingId` or `customProperty1` to correlate runs and traces when a
+client does not provide a valid W3C trace context.
+
+### Live verification status
+
+* Both application endpoints are running.
+* The resource group contains one Application Insights resource.
+* APIM and the Function share an explicit W3C operation ID in live telemetry.
+* Ten normal and five isolated Logic messages drained the queue and produced
+  Cosmos DB documents. Stopping the Function trigger confirmed that the Logic
+  App can process isolated Service Bus messages.
+* A targeted Application Insights query and workflow run-history lookup did not
+  return Logic trigger/run telemetry for those isolated messages. This prevents
+  the current map from showing a fully linked Logic App node. Continue with the
+  Azure Logic App runtime package guidance to enable run-level App Insights
+  export before presenting this as a complete end-to-end Application Map.
+
+### APIM policy configuration and behavior
+
+The policy is attached at the operation level to the `Send Message` operation.
+The API uses the `subscriptionRequired: true` setting in
+[configure-apim.bicep](./infra/modules/configure/configure-apim.bicep), so a
+caller must use an APIM subscription key. The operation accepts:
+
+```text
+POST /sb-operations/{queue_or_topic}
+```
+
+The complete raw XML policy is in
+[apim-service-bus-policy.xml](./infra/modules/configure/apim-service-bus-policy.xml).
+During Bicep deployment,
+[configure-apim.bicep](./infra/modules/configure/configure-apim.bicep) replaces
+the `{SB_ENDPOINT}` placeholder in the policy with the Service Bus namespace
+endpoint.
+
+The policy contains four stages:
+
+| Stage | Purpose |
+|-------|---------|
+| `inbound` | Runs before the request reaches Service Bus. It authenticates, transforms headers and body, selects the backend, and rewrites the URL |
+| `backend` | Processes the request through the configured backend. This policy has no custom backend steps beyond `<base />` |
+| `outbound` | Processes the Service Bus response before it returns to the caller. This policy has no custom response steps beyond `<base />` |
+| `on-error` | Converts policy, authentication, routing, or backend failures into a JSON HTTP 500 response |
+
+The `<base />` policy element inherits and runs policy statements from any
+parent scope. This operation-level policy does not add custom global or API
+policies, but parent policies are still evaluated through `<base />`.
+
+#### Inbound policy sequence
+
+The inbound stage performs the following actions in order:
+
+1. `<base />` runs inherited policy statements.
+2. `queue_or_topic` is read from `context.Request.MatchedParameters` and stored
+   in a named context variable.
+3. `authentication-managed-identity` requests an access token for the
+   `https://servicebus.azure.net` audience. The APIM system-assigned identity
+   must have the **Service Bus Data Sender** role for the target namespace.
+4. The incoming `Authorization` header is replaced with the managed-identity
+   token. APIM, rather than the caller, therefore authenticates to Service Bus.
+5. The backend HTTP method is set to `POST`, which sends the message to the
+   Service Bus REST messages endpoint.
+6. `callerTrackingId` and `customProperty1` are set to
+   `context.RequestId.ToString()`. These values become HTTP headers on the
+   request and can be read as Service Bus application properties.
+7. The policy validates the incoming W3C `traceparent` header. The valid form
+   is `00-<32 hex trace ID>-<16 hex parent span ID>-<2 hex flags>`, excluding
+   all-zero trace and span IDs.
+   - A valid value is copied unchanged to the outgoing `traceparent` header and
+     to the Service Bus `Diagnostic-Id` application property.
+   - A missing or invalid value is replaced with
+     `00-<APIM request ID in 32-character hex>-0000000000000000-01`. This value
+     is sent as both `traceparent` and `Diagnostic-Id`.
+8. The request body is parsed as a JSON object and serialized before forwarding.
+   The policy currently expects an object because
+   `context.Request.Body.As<JObject>` is used. JSON arrays or scalar values may
+   fail in this policy.
+9. `set-backend-service` changes the Service Bus host to the namespace endpoint,
+   such as `https://<namespace>.servicebus.windows.net`.
+10. `rewrite-uri` replaces the frontend route with
+    `/<queue_or_topic>/messages` and disables unmatched parameter forwarding.
+
+For a request to `/sb-operations/demo-queue`, the effective Service Bus REST
+request is:
+
+```text
+POST https://<service-bus-namespace>.servicebus.windows.net/demo-queue/messages
+Authorization: <APIM managed-identity access token>
+Content-Type: application/json
+```
+
+The managed-identity token is generated by APIM policy; it is not configured in
+the request body or in a named value.
+
+#### Backend and outbound stages
+
+The backend and outbound stages contain only `<base />`. The backend sends the
+transformed request to the Service Bus REST endpoint. The outbound stage passes
+the Service Bus response without adding custom headers or changing the response
+body.
+
+Because no parent policy is currently added by the Bicep module, the inherited
+`<base />` statements do not add extra transformations in this demo. APIM
+diagnostics and subscription-key validation still operate according to the
+service, API, product, and operation configuration.
+
+#### Error policy
+
+If authentication, body parsing, routing, or the backend call fails, `<on-error>`
+runs. It adds `context.LastError` details to a JSON object containing:
+
+- `EventTime`
+- `ErrorMessage`
+- `ErrorReason`
+- `ErrorSource`
+- `ErrorScope`
+- `ErrorSection`
+
+It returns HTTP 500 with the reason `Error` and a `Content-Type` of
+`application/json`. The policy does not preserve the original backend status
+code or response body. It also exposes APIM error metadata to the caller, so
+the returned fields should be reviewed before using this policy in production.
+
+#### Security and routing considerations
+
+- External callers authenticate to APIM with `Ocp-Apim-Subscription-Key`. The
+  caller's Service Bus credentials are not used.
+- APIM authenticates to Service Bus with managed identity and the namespace's
+  Service Bus Data Sender role.
+- The `queue_or_topic` route parameter is not allowlisted or validated against
+  resources created by Bicep. The target queue or topic must already exist, and
+  APIM must have sender access.
+- The policy overrides any caller-supplied `Authorization` header; that header
+  cannot be used to pass an alternate Service Bus credential.
+- The route supports queue and topic send operations through the REST messages
+  endpoint, but this operation does not expose receive or administration APIs.
+
+The Application Insights diagnostic for APIM uses the W3C correlation protocol,
+100 percent sampling, and the shared `func-{name}` Application Insights logger.
+The generated and incoming trace values therefore give downstream telemetry a
+trace ID that can be matched in Application Insights. The generated trace uses
+the APIM request ID, so the APIM request and brokered processing can be linked
+without requiring the client to supply a trace header.
+
+The Function and Logic App consumers add the following context:
+
+- The Function trigger receives `ServiceBusReceivedMessage`, reads
+  `Diagnostic-Id`, `callerTrackingId`, and `customProperty1`, and writes them
+  as custom dimensions on its request, trace, and synthetic Service Bus receive
+  dependency.
+- The Logic App enhanced telemetry tracks the same properties on its trigger
+  and Cosmos DB action.
+- A Service Bus node may not appear as a separate Azure resource in Application
+  Map. It is represented by APIM's send dependency and the consumer receive
+  telemetry that shares the W3C trace context.
+
+The following query shows all telemetry for one explicit W3C trace:
+
+```kusto
+union requests, dependencies, traces, exceptions
+| where timestamp > ago(1h)
+| where operation_Id == "11111111111111111111111111111111"
+| project timestamp, itemType, cloud_RoleName, operation_Id,
+          operation_ParentId, name, message, success, resultCode,
+          customDimensions
+| order by timestamp asc
+```
+
+For an existing deployment, re-provision the infrastructure and deploy both
+applications to apply these settings. The previous `logic-{name}` Application
+Insights resource and its historical data are not deleted or migrated. Review
+its retention, alerts, and other dependencies before removing it separately.
 
 ## Benefits of this Architecture
 
@@ -234,6 +499,7 @@ The following deployments will run:
     curl -X POST https://<Your APIM Gateway URL>/sb-operations/demo-queue \
       -H 'Ocp-Apim-Subscription-Key:<Your APIM Subscription Key>' \
       -H 'Content-Type: application/json' \
+      -H 'traceparent: 00-11111111111111111111111111111111-2222222222222222-01' \
       -d '{ "date" : "2026-04-11", "id" : "1", "data" : "Sending data via APIM->Service Bus->Function/LogicApp->CosmosDB" }'
     ```
 
@@ -244,6 +510,7 @@ The following deployments will run:
       -Headers @{
         'Ocp-Apim-Subscription-Key' = '<Your APIM Subscription Key>'
         'Content-Type' = 'application/json'
+        'traceparent' = '00-11111111111111111111111111111111-2222222222222222-01'
       } `
       -Method 'POST' `
       -Body '{ "date" : "2026-04-11", "id" : "1", "data" : "Sending data via APIM->Service Bus->Function/LogicApp->CosmosDB" }'

@@ -15,12 +15,16 @@ param containerName string = 'demo-container'
 resource account 'Microsoft.DocumentDB/databaseAccounts@2023-11-15' = {
   name: toLower(accountName)
   location: location
+  tags: {
+    SecurityControl: 'Ignore'
+  }
   properties: {
     databaseAccountOfferType: 'Standard'
     consistencyPolicy: {
       defaultConsistencyLevel: 'Session'
     }
     publicNetworkAccess: 'Enabled'
+    disableLocalAuth: true
     capabilities:[
       {
         name: 'EnableServerless'
